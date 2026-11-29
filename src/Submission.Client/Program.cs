@@ -1,31 +1,41 @@
 ﻿
+using System.Net;
 using System.Net.Http.Json;
 
-var baseUrl = args.Length > 0
+// 1. Dia chi API
+var apiBaseUrl = args.Length > 0
     ? args[0]
     : "http://localhost:5000";
 
-using var client = new HttpClient
+using var http = new HttpClient
 {
-    BaseAddress = new Uri(baseUrl)
+    BaseAddress = new Uri(apiBaseUrl)
 };
 
 try
 {
-    Console.WriteLine("================================");
-    Console.WriteLine(" HE THONG NOP BAI EDU SUBMIT");
-    Console.WriteLine("================================");
+    // 2. Lay danh sach bai tap
+    var assignmentsResponse = await http.GetAsync(
+        "/api/assignments"
+    );
 
-    // 1. Kiểm tra trạng thái API
-    var health = await client.GetFromJsonAsync<HealthResponse>("/");
+    if (assignmentsResponse.StatusCode != HttpStatusCode.OK)
+    {
+        await PrintApiErrorAsync(assignmentsResponse);
+        return;
+    }
 
-    Console.WriteLine("\nTrang thai API: " + health?.Status);
+    var assignments = await assignmentsResponse.Content
+        .ReadFromJsonAsync<List<AssignmentDto>>();
 
-    // 2. Lấy danh sách bài tập
-    var assignments = await client
-        .GetFromJsonAsync<List<AssignmentDto>>("/assignments");
+    Console.WriteLine("DANH SACH BAI TAP DANG MO:");
 
-    Console.WriteLine("\nDANH SACH BAI TAP:");
+    foreach (var assignment in assignments ?? [])
+    {
+        Console.WriteLine(
+            $"- {assignment.Id}: {assignment.Title}"
+        );
+    }
 
     if (assignments == null || assignments.Count == 0)
     {
@@ -33,99 +43,148 @@ try
         return;
     }
 
-    foreach (var assignment in assignments)
-    {
-        Console.WriteLine(
-            $"{assignment.Id}. {assignment.Title}"
-        );
-    }
+    // 3. Chon bai tap dau tien
+    var selectedAssignmentId = assignments[0].Id;
 
-    // 3. Nộp bài cho bài tập đầu tiên
-    var selectedAssignment = assignments[0];
-
-    var request = new CreateSubmissionRequest
-    {
-        StudentId = "SV001",
-        RepositoryUrl = "https://github.com/student/bai-tap-1"
-    };
-
-    var response = await client.PostAsJsonAsync(
-        $"/assignments/{selectedAssignment.Id}/submissions",
-        request
+    // 4. Doc chi tiet bai tap
+    var detailResponse = await http.GetAsync(
+        $"/api/assignments/{selectedAssignmentId}"
     );
 
-    Console.WriteLine("\nKET QUA NOP BAI:");
-
-    if (!response.IsSuccessStatusCode)
+    if (detailResponse.StatusCode != HttpStatusCode.OK)
     {
-        Console.WriteLine("Nop bai that bai: " + response.StatusCode);
-        Console.WriteLine(await response.Content.ReadAsStringAsync());
+        await PrintApiErrorAsync(detailResponse);
         return;
     }
 
-    var submission = await response.Content
+    var assignmentDetail = await detailResponse.Content
+        .ReadFromJsonAsync<AssignmentDto>();
+
+    Console.WriteLine("\nCHI TIET BAI TAP:");
+
+    Console.WriteLine("Tieu de: " + assignmentDetail?.Title);
+    Console.WriteLine("Mo ta: " + assignmentDetail?.Description);
+
+    // 5. Tao yeu cau nop bai
+    var createRequest = new CreateSubmissionRequest(
+        StudentCode: "SV001",
+        RepositoryUrl: "https://example.com/sv001/rest-api"
+    );
+
+    var createResponse = await http.PostAsJsonAsync(
+        $"/api/assignments/{selectedAssignmentId}/submissions",
+        createRequest
+    );
+
+    // 6. Kiem tra ma trang thai
+    if (createResponse.StatusCode != HttpStatusCode.Created)
+    {
+        await PrintApiErrorAsync(createResponse);
+        return;
+    }
+
+    // 7. Doc ket qua tao bai nop
+    var createdSubmission = await createResponse.Content
         .ReadFromJsonAsync<SubmissionDto>();
 
-    Console.WriteLine("Ma bai nop: " + submission?.Id);
-    Console.WriteLine("Ma sinh vien: " + submission?.StudentId);
-    Console.WriteLine("Trang thai: " + submission?.Status);
+    Console.WriteLine("\nKET QUA NOP BAI:");
 
-    // 4. Tra cứu bài nộp của sinh viên
-    var studentSubmissions = await client
-        .GetFromJsonAsync<List<SubmissionDto>>(
-            "/students/SV001/submissions"
-        );
+    Console.WriteLine(
+        $"Ma luot nop: {createdSubmission?.Id}"
+    );
 
-    Console.WriteLine("\nDANH SACH BAI NOP CUA SV001:");
+    Console.WriteLine(
+        $"Trang thai ban dau: {createdSubmission?.Status}"
+    );
 
-    if (studentSubmissions != null)
+    // 8. Doc lai luot nop vua tao
+    var submissionResponse = await http.GetAsync(
+        $"/api/submissions/{createdSubmission?.Id}"
+    );
+
+    if (submissionResponse.StatusCode != HttpStatusCode.OK)
     {
-        foreach (var item in studentSubmissions)
-        {
-            Console.WriteLine(
-                $"Bai tap: {item.AssignmentId} - Trang thai: {item.Status}"
-            );
-        }
+        await PrintApiErrorAsync(submissionResponse);
+        return;
     }
+
+    var detail = await submissionResponse.Content
+        .ReadFromJsonAsync<SubmissionDto>();
+
+    Console.WriteLine("\nDOC LAI LUOT NOP:");
+
+    Console.WriteLine("Sinh vien: " + detail?.StudentCode);
+    Console.WriteLine("Repository: " + detail?.RepositoryUrl);
+
+    // 9. Gui yeu cau sai de kiem tra HTTP 400
+    var invalidResponse = await http.PostAsJsonAsync(
+        $"/api/assignments/{selectedAssignmentId}/submissions",
+        new CreateSubmissionRequest(
+            StudentCode: "",
+            RepositoryUrl: ""
+        )
+    );
+
+    Console.WriteLine("\nKIEM TRA DU LIEU SAI:");
+
+    Console.WriteLine(
+        $"HTTP {(int)invalidResponse.StatusCode} {invalidResponse.StatusCode}"
+    );
+
+    await PrintApiErrorAsync(invalidResponse);
 }
 catch (HttpRequestException)
 {
     Console.WriteLine("Khong ket noi duoc Submission API.");
-    Console.WriteLine("Hay kiem tra API da duoc khoi dong chua.");
+    Console.WriteLine("Hay kiem tra API da duoc khoi dong.");
 }
 catch (Exception ex)
 {
     Console.WriteLine("Loi: " + ex.Message);
 }
 
-public class HealthResponse
+// Ham xu ly phan hoi loi
+static async Task PrintApiErrorAsync(HttpResponseMessage response)
 {
-    public string Service { get; set; } = "";
-    public string Status { get; set; } = "";
+    if (response.IsSuccessStatusCode)
+    {
+        return;
+    }
+
+    var error = await response.Content
+        .ReadFromJsonAsync<ApiError>();
+
+    Console.WriteLine(
+        $"{error?.Code}: {error?.Message}"
+    );
 }
 
-public class AssignmentDto
-{
-    public int Id { get; set; }
-    public string Title { get; set; } = "";
-    public string Description { get; set; } = "";
-    public DateTime DueDate { get; set; }
-}
+// DTO bai tap
+record AssignmentDto(
+    int Id,
+    string Title,
+    string Description,
+    bool IsOpen
+);
 
-public class CreateSubmissionRequest
-{
-    public string StudentId { get; set; } = "";
-    public string RepositoryUrl { get; set; } = "";
-}
+// DTO yeu cau tao bai nop
+record CreateSubmissionRequest(
+    string StudentCode,
+    string RepositoryUrl
+);
 
-public class SubmissionDto
-{
-    public Guid Id { get; set; }
-    public int AssignmentId { get; set; }
-    public string StudentId { get; set; } = "";
-    public string RepositoryUrl { get; set; } = "";
-    public DateTime SubmittedAt { get; set; }
-    public string Status { get; set; } = "";
-    public double? Score { get; set; }
-    public string? Feedback { get; set; }
-}
+// DTO ket qua bai nop
+record SubmissionDto(
+    Guid Id,
+    int AssignmentId,
+    string StudentCode,
+    string RepositoryUrl,
+    string Status,
+    DateTimeOffset ReceivedAt
+);
+
+// DTO loi
+record ApiError(
+    string Code,
+    string Message
+);

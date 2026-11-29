@@ -3,159 +3,176 @@ var builder = WebApplication.CreateBuilder(args);
 
 var app = builder.Build();
 
-// Danh sách bài tập mẫu
-var assignments = new List<Assignment>
+// 1. Danh sach bai tap
+var assignments = new List<AssignmentDto>
 {
-    new Assignment
-    {
-        Id = 1,
-        Title = "Bai tap lap trinh C#",
-        Description = "Xay dung ung dung quan ly sinh vien",
-        DueDate = DateTime.Now.AddDays(7)
-    },
-    new Assignment
-    {
-        Id = 2,
-        Title = "Bai tap ASP.NET Core",
-        Description = "Xay dung Web API",
-        DueDate = DateTime.Now.AddDays(14)
-    },
-    new Assignment
-    {
-        Id = 3,
-        Title = "Bai tap He thong phan tan",
-        Description = "Xay dung he thong trao doi thong diep",
-        DueDate = DateTime.Now.AddDays(21)
-    }
+    new(
+        1,
+        "Bai tap REST API",
+        "Thiet ke endpoint assignment va submission",
+        true
+    ),
+    new(
+        2,
+        "Bai tap Client",
+        "Viet console client goi API va xu ly ket qua",
+        true
+    )
 };
 
-// Danh sách bài nộp tạm thời
-var submissions = new List<Submission>();
+// 2. Danh sach luot nop bai
+var submissions = new List<SubmissionDto>();
 
-// API kiểm tra trạng thái hệ thống
+// 3. Kiem tra trang thai API
 app.MapGet("/", () =>
 {
     return Results.Ok(new
     {
         service = "Submission.Api",
-        status = "Running",
-        message = "He thong tiep nhan bai nop dang hoat dong"
+        status = "running"
     });
 });
 
-// API 1: Lấy danh sách bài tập
-app.MapGet("/assignments", () =>
+// 4. GET: Lay danh sach bai tap
+app.MapGet("/api/assignments", () =>
 {
     return Results.Ok(assignments);
 });
 
-// API 2: Sinh viên nộp bài
-app.MapPost("/assignments/{id:int}/submissions",
-    (int id, CreateSubmissionRequest request) =>
+// 5. GET: Lay chi tiet mot bai tap
+app.MapGet("/api/assignments/{assignmentId:int}",
+    (int assignmentId) =>
 {
-    var assignment = assignments.FirstOrDefault(a => a.Id == id);
+    var assignment = assignments.FirstOrDefault(
+        item => item.Id == assignmentId
+    );
 
-    if (assignment == null)
+    if (assignment is null)
     {
-        return Results.NotFound(new
-        {
-            message = "Khong tim thay bai tap"
-        });
+        return Results.NotFound(
+            new ApiError(
+                "ASSIGNMENT_NOT_FOUND",
+                "Khong tim thay bai tap."
+            )
+        );
     }
 
-    if (string.IsNullOrWhiteSpace(request.StudentId))
+    return Results.Ok(assignment);
+});
+
+// 6. POST: Tao luot nop bai
+app.MapPost(
+    "/api/assignments/{assignmentId:int}/submissions",
+    (int assignmentId, CreateSubmissionRequest request) =>
+{
+    var assignment = assignments.FirstOrDefault(
+        item => item.Id == assignmentId
+    );
+
+    // Kiem tra bai tap
+    if (assignment is null)
     {
-        return Results.BadRequest(new
-        {
-            message = "Ma sinh vien khong duoc de trong"
-        });
+        return Results.NotFound(
+            new ApiError(
+                "ASSIGNMENT_NOT_FOUND",
+                "Khong tim thay bai tap."
+            )
+        );
     }
 
-    if (!Uri.TryCreate(
-        request.RepositoryUrl,
-        UriKind.Absolute,
-        out var repositoryUri)
-        || (repositoryUri.Scheme != Uri.UriSchemeHttps
-            && repositoryUri.Scheme != Uri.UriSchemeHttp))
+    // Kiem tra trang thai bai tap
+    if (!assignment.IsOpen)
     {
-        return Results.BadRequest(new
-        {
-            message = "Duong dan bai nop khong hop le"
-        });
+        return Results.BadRequest(
+            new ApiError(
+                "ASSIGNMENT_CLOSED",
+                "Bai tap da dong nop bai."
+            )
+        );
     }
 
-    var submission = new Submission
+    // Kiem tra du lieu dau vao
+    if (
+        string.IsNullOrWhiteSpace(request.StudentCode) ||
+        string.IsNullOrWhiteSpace(request.RepositoryUrl)
+    )
     {
-        Id = Guid.NewGuid(),
-        AssignmentId = id,
-        StudentId = request.StudentId,
-        RepositoryUrl = request.RepositoryUrl,
-        SubmittedAt = DateTime.Now,
-        Status = "Submitted",
-        Score = null,
-        Feedback = null
-    };
+        return Results.BadRequest(
+            new ApiError(
+                "INVALID_SUBMISSION",
+                "Thieu ma sinh vien hoac repository."
+            )
+        );
+    }
+
+    // Tao luot nop moi
+    var submission = new SubmissionDto(
+        Id: Guid.NewGuid(),
+        AssignmentId: assignmentId,
+        StudentCode: request.StudentCode.Trim(),
+        RepositoryUrl: request.RepositoryUrl.Trim(),
+        Status: "received",
+        ReceivedAt: DateTimeOffset.UtcNow
+    );
 
     submissions.Add(submission);
 
+    // Tra ve HTTP 201 Created
     return Results.Created(
-        $"/submissions/{submission.Id}",
+        $"/api/submissions/{submission.Id}",
         submission
     );
 });
 
-// API 3: Tra cứu một bài nộp
-app.MapGet("/submissions/{id:guid}", (Guid id) =>
+// 7. GET: Doc chi tiet mot luot nop
+app.MapGet("/api/submissions/{submissionId:guid}",
+    (Guid submissionId) =>
 {
-    var submission = submissions.FirstOrDefault(s => s.Id == id);
+    var submission = submissions.FirstOrDefault(
+        item => item.Id == submissionId
+    );
 
-    if (submission == null)
+    if (submission is null)
     {
-        return Results.NotFound(new
-        {
-            message = "Khong tim thay bai nop"
-        });
+        return Results.NotFound(
+            new ApiError(
+                "SUBMISSION_NOT_FOUND",
+                "Khong tim thay luot nop."
+            )
+        );
     }
 
     return Results.Ok(submission);
 });
 
-// API 4: Tra cứu danh sách bài nộp của sinh viên
-app.MapGet("/students/{studentId}/submissions",
-    (string studentId) =>
-{
-    var result = submissions
-        .Where(s => s.StudentId == studentId)
-        .ToList();
-
-    return Results.Ok(result);
-});
-
 app.Run();
 
-// Các lớp dữ liệu
-public class Assignment
-{
-    public int Id { get; set; }
-    public string Title { get; set; } = "";
-    public string Description { get; set; } = "";
-    public DateTime DueDate { get; set; }
-}
+// DTO bai tap
+record AssignmentDto(
+    int Id,
+    string Title,
+    string Description,
+    bool IsOpen
+);
 
-public class CreateSubmissionRequest
-{
-    public string StudentId { get; set; } = "";
-    public string RepositoryUrl { get; set; } = "";
-}
+// DTO yeu cau tao bai nop
+record CreateSubmissionRequest(
+    string StudentCode,
+    string RepositoryUrl
+);
 
-public class Submission
-{
-    public Guid Id { get; set; }
-    public int AssignmentId { get; set; }
-    public string StudentId { get; set; } = "";
-    public string RepositoryUrl { get; set; } = "";
-    public DateTime SubmittedAt { get; set; }
-    public string Status { get; set; } = "";
-    public double? Score { get; set; }
-    public string? Feedback { get; set; }
-}
+// DTO ket qua bai nop
+record SubmissionDto(
+    Guid Id,
+    int AssignmentId,
+    string StudentCode,
+    string RepositoryUrl,
+    string Status,
+    DateTimeOffset ReceivedAt
+);
+
+// DTO thong bao loi
+record ApiError(
+    string Code,
+    string Message
+);

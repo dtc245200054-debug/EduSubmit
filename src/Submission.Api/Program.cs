@@ -9,13 +9,24 @@ builder.Services.AddSignalR();
 var app = builder.Build();
 
 // Danh sách bài tập
+
 var assignments = new List<AssignmentDto>
 {
-    new(1, "Bai tap SignalR",
-        "Nhan thong bao trang thai bai nop theo thoi gian thuc", true),
+    new(
+        1,
+        "Bai tap SignalR",
+        "Nhan thong bao trang thai bai nop theo thoi gian thuc",
+        true,
+        new DateOnly(2026, 12, 15)
+    ),
 
-    new(2, "Bai tap REST API",
-        "On lai API assignment va submission", true)
+    new(
+        2,
+        "Bai tap REST API",
+        "On lai API assignment va submission",
+        true,
+        new DateOnly(2026, 12, 22)
+    )
 };
 
 // Danh sách bài nộp
@@ -127,7 +138,21 @@ app.MapPost("/api/assignments/{assignmentId:int}/submissions",
 
 // Đăng ký SignalR Hub
 app.MapHub<SubmissionHub>("/hubs/submissions");
+// GraphQL endpoint
+var graphqlExecutor = new SimpleGraphqlExecutor(
+    assignments,
+    submissions,
+    submissionsLock
+);
 
+app.MapPost("/graphql", (GraphqlRequest request) =>
+{
+    var response = graphqlExecutor.Execute(request.Query);
+
+    return response.HasErrors
+        ? Results.BadRequest(response)
+        : Results.Ok(response);
+});
 app.Run();
 
 
@@ -242,7 +267,8 @@ record AssignmentDto(
     int Id,
     string Title,
     string Description,
-    bool IsOpen
+    bool IsOpen,
+    DateOnly DueDate
 );
 
 record CreateSubmissionRequest(

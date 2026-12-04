@@ -142,6 +142,57 @@ Console.WriteLine(
     $"Trang thai doc lai bang REST: {latestSubmission?.Status}"
 );
 
+Console.WriteLine();
+Console.WriteLine("========== GRAPHQL ==========");
+
+var graphqlQuery = """
+query {
+    assignments {
+        id
+        title
+        dueDate
+        submissionCount
+    }
+}
+""";
+
+var graphqlRequest = new
+{
+    query = graphqlQuery
+};
+
+using var graphqlHttpClient = new HttpClient();
+
+try
+{
+    var graphqlResponse = await graphqlHttpClient.PostAsJsonAsync(
+        $"{apiBaseUrl}/graphql",
+        graphqlRequest
+    );
+
+    var graphqlJson = await graphqlResponse.Content.ReadAsStringAsync();
+
+    Console.WriteLine("Truy van GraphQL:");
+    Console.WriteLine(graphqlQuery);
+
+    Console.WriteLine("Ket qua Server tra ve:");
+
+    if (graphqlResponse.IsSuccessStatusCode)
+    {
+        Console.WriteLine(graphqlJson);
+    }
+    else
+    {
+        Console.WriteLine("GraphQL co loi:");
+        Console.WriteLine(graphqlJson);
+    }
+}
+catch (HttpRequestException ex)
+{
+    Console.WriteLine("Khong the ket noi den GraphQL API.");
+    Console.WriteLine(ex.Message);
+}
+
 
 // Hàm hiển thị lỗi API
 static async Task PrintApiErrorAsync(
@@ -189,3 +240,4 @@ record ApiError(
     string Code,
     string Message
 );
+

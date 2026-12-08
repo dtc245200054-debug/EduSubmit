@@ -35,7 +35,8 @@ connection.On<SubmissionStatusMessage>(
             $"-> {message.Status} luc {message.UpdatedAt:HH:mm:ss}"
         );
 
-        if (message.Status == "graded")
+        if (message.Status == "graded" ||
+            message.Status == "failed")
         {
             gradedNotification.TrySetResult();
         }
@@ -81,7 +82,7 @@ Console.WriteLine(
 // Tạo yêu cầu nộp bài
 var createRequest = new CreateSubmissionRequest(
     StudentCode: "SV001",
-    RepositoryUrl: "https://example.com/sv001/signalr"
+    RepositoryUrl: "https://github.com/student/edusubmit"
 );
 
 // Gửi yêu cầu tạo bài nộp bằng REST API
@@ -121,15 +122,15 @@ await connection.InvokeAsync(
 
 Console.WriteLine("Dang cho thong bao trang thai tu may chu...");
 
-// Chờ thông báo graded tối đa 10 giây
+// Chờ thông báo graded hoặc failed tối đa 15 giây
 var completed = await Task.WhenAny(
     gradedNotification.Task,
-    Task.Delay(TimeSpan.FromSeconds(10))
+    Task.Delay(TimeSpan.FromSeconds(15))
 );
 
 if (completed != gradedNotification.Task)
 {
-    Console.WriteLine("Qua thoi gian cho thong bao graded.");
+    Console.WriteLine("Qua thoi gian cho thong bao tu may chu.");
 }
 
 // Đọc lại trạng thái cuối bằng REST API
@@ -138,61 +139,27 @@ var latestSubmission =
         $"/api/submissions/{createdSubmission.Id}"
     );
 
+Console.WriteLine("\nKET QUA BAI NOP:");
+
 Console.WriteLine(
-    $"Trang thai doc lai bang REST: {latestSubmission?.Status}"
+    $"Ma bai nop: {latestSubmission?.Id}"
 );
 
-Console.WriteLine();
-Console.WriteLine("========== GRAPHQL ==========");
+Console.WriteLine(
+    $"Trang thai: {latestSubmission?.Status}"
+);
 
-var graphqlQuery = """
-query {
-    assignments {
-        id
-        title
-        dueDate
-        submissionCount
-    }
-}
-""";
+Console.WriteLine(
+    $"Diem cham bai: {latestSubmission?.Score}"
+);
 
-var graphqlRequest = new
-{
-    query = graphqlQuery
-};
+Console.WriteLine(
+    $"Nhan xet: {latestSubmission?.Feedback}"
+);
 
-using var graphqlHttpClient = new HttpClient();
-
-try
-{
-    var graphqlResponse = await graphqlHttpClient.PostAsJsonAsync(
-        $"{apiBaseUrl}/graphql",
-        graphqlRequest
-    );
-
-    var graphqlJson = await graphqlResponse.Content.ReadAsStringAsync();
-
-    Console.WriteLine("Truy van GraphQL:");
-    Console.WriteLine(graphqlQuery);
-
-    Console.WriteLine("Ket qua Server tra ve:");
-
-    if (graphqlResponse.IsSuccessStatusCode)
-    {
-        Console.WriteLine(graphqlJson);
-    }
-    else
-    {
-        Console.WriteLine("GraphQL co loi:");
-        Console.WriteLine(graphqlJson);
-    }
-}
-catch (HttpRequestException ex)
-{
-    Console.WriteLine("Khong the ket noi den GraphQL API.");
-    Console.WriteLine(ex.Message);
-}
-
+Console.WriteLine(
+    $"Dich vu cham bai: {latestSubmission?.Grader}"
+);
 
 // Hàm hiển thị lỗi API
 static async Task PrintApiErrorAsync(
@@ -205,7 +172,6 @@ static async Task PrintApiErrorAsync(
         $"{error?.Code} - {error?.Message}"
     );
 }
-
 
 // Các DTO
 record AssignmentDto(
@@ -227,7 +193,10 @@ record SubmissionDto(
     string RepositoryUrl,
     string Status,
     DateTimeOffset ReceivedAt,
-    DateTimeOffset UpdatedAt
+    DateTimeOffset UpdatedAt,
+    int? Score = null,
+    string? Feedback = null,
+    string? Grader = null
 );
 
 record SubmissionStatusMessage(
@@ -240,4 +209,3 @@ record ApiError(
     string Code,
     string Message
 );
-

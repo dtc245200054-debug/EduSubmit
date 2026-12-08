@@ -1,0 +1,31 @@
+
+syntax = "proto3";
+
+option csharp_namespace = "EduSubmit.Grpc";
+
+package edusubmit.grading;
+
+// Dịch vụ chấm bài
+service GradingService {
+    rpc GradeSubmission (
+        GradeSubmissionRequest
+    ) returns (
+        GradeSubmissionReply
+    );
+}
+
+// Dữ liệu gửi sang dịch vụ chấm bài
+message GradeSubmissionRequest {
+    string submission_id = 1;
+    int32 assignment_id = 2;
+    string student_id = 3;
+    string answer_text = 4;
+}
+
+// Kết quả chấm bài trả về
+message GradeSubmissionReply {
+    string submission_id = 1;
+    int32 score = 2;
+    string feedback = 3;
+    string grader = 4;
+}

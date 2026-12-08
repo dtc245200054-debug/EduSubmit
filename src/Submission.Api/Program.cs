@@ -1,14 +1,34 @@
 
 using Microsoft.AspNetCore.SignalR;
-
+using EduSubmit.Grpc;
+using Grpc.Net.Client;
+using Grpc.Core;
 var builder = WebApplication.CreateBuilder(args);
 
-// Đăng ký dịch vụ SignalR
+// ==========================================
+// 1. CAU HINH GRPC CLIENT
+// ==========================================
+
+// Ket noi den Grading.GrpcService tai cong 5101
+builder.Services.AddSingleton(_ =>
+    GrpcChannel.ForAddress("http://localhost:5101")
+);
+
+// Dang ky Grading gRPC Client
+builder.Services.AddSingleton(provider =>
+    new GradingService.GradingServiceClient(
+        provider.GetRequiredService<GrpcChannel>()
+    )
+);
+
+// Dang ky SignalR
 builder.Services.AddSignalR();
 
 var app = builder.Build();
 
-// Danh sách bài tập
+// ==========================================
+// 2. DU LIEU BAI TAP VA BAI NOP
+// ==========================================
 
 var assignments = new List<AssignmentDto>
 {
@@ -29,84 +49,108 @@ var assignments = new List<AssignmentDto>
     )
 };
 
-// Danh sách bài nộp
+// Danh sach luot nop bai
 var submissions = new List<SubmissionDto>();
 
-// Khóa bảo vệ dữ liệu khi nhiều tác vụ cùng truy cập
+// Khoa bao ve du lieu khi nhieu tac vu cung truy cap
 var submissionsLock = new object();
 
-// API kiểm tra máy chủ
+// ==========================================
+// 3. REST API
+// ==========================================
+
+// API kiem tra may chu
 app.MapGet("/", () => Results.Ok(new
 {
     service = "Submission.Api",
     status = "running",
-    chapter = "Chapter 3 - SignalR"
+    chapter = "Chapter 5 - gRPC"
 }));
 
-// API lấy danh sách bài tập
+// API lay danh sach bai tap
 app.MapGet("/api/assignments", () =>
-    Results.Ok(assignments));
+    Results.Ok(assignments)
+);
 
-// API lấy chi tiết bài tập
+// API lay chi tiet bai tap
 app.MapGet("/api/assignments/{assignmentId:int}",
     (int assignmentId) =>
 {
     var assignment = assignments.FirstOrDefault(
-        item => item.Id == assignmentId);
+        item => item.Id == assignmentId
+    );
 
     return assignment is null
         ? Results.NotFound()
         : Results.Ok(assignment);
 });
 
-// API lấy thông tin bài nộp
+// API lay thong tin bai nop
 app.MapGet("/api/submissions/{submissionId:guid}",
     (Guid submissionId) =>
 {
     lock (submissionsLock)
     {
         var submission = submissions.FirstOrDefault(
-            item => item.Id == submissionId);
+            item => item.Id == submissionId
+        );
 
         return submission is null
             ? Results.NotFound(new ApiError(
                 "SUBMISSION_NOT_FOUND",
-                "Khong tim thay luot nop."))
+                "Khong tim thay luot nop."
+            ))
             : Results.Ok(submission);
     }
 });
 
-// API tạo lượt nộp bài
-app.MapPost("/api/assignments/{assignmentId:int}/submissions",
-    (int assignmentId,
-     CreateSubmissionRequest request,
-     IHubContext<SubmissionHub> hubContext) =>
+// ==========================================
+// 4. API TAO LUOT NOP BAI
+// ==========================================
+
+app.MapPost(
+    "/api/assignments/{assignmentId:int}/submissions",
+    (
+        int assignmentId,
+        CreateSubmissionRequest request,
+        IHubContext<SubmissionHub> hubContext,
+        GradingService.GradingServiceClient gradingClient,
+        CancellationToken cancellationToken
+    ) =>
 {
+    // Kiem tra bai tap
     var assignment = assignments.FirstOrDefault(
-        item => item.Id == assignmentId);
+        item => item.Id == assignmentId
+    );
 
     if (assignment is null)
     {
         return Results.NotFound(new ApiError(
             "ASSIGNMENT_NOT_FOUND",
-            "Khong tim thay bai tap."));
+            "Khong tim thay bai tap."
+        ));
     }
 
+    // Kiem tra trang thai bai tap
     if (!assignment.IsOpen)
     {
         return Results.BadRequest(new ApiError(
             "ASSIGNMENT_CLOSED",
-            "Bai tap da dong nop bai."));
+            "Bai tap da dong nop bai."
+        ));
     }
 
+    // Kiem tra thong tin bai nop
     if (string.IsNullOrWhiteSpace(request.StudentCode) ||
         string.IsNullOrWhiteSpace(request.RepositoryUrl))
     {
         return Results.BadRequest(new ApiError(
             "INVALID_SUBMISSION",
-            "Thieu ma sinh vien hoac repository."));
+            "Thieu ma sinh vien hoac repository."
+        ));
     }
 
+    // Tao luot nop bai moi
     var submission = new SubmissionDto(
         Id: Guid.NewGuid(),
         AssignmentId: assignmentId,
@@ -122,23 +166,33 @@ app.MapPost("/api/assignments/{assignmentId:int}/submissions",
         submissions.Add(submission);
     }
 
-    // Bắt đầu mô phỏng quá trình chấm bài
+    // Bat dau qua trinh cham bai bang gRPC
     _ = SimulateGradingAsync(
-        submission.Id,
-        submissions,
-        submissionsLock,
-        hubContext
-    );
+    submission.Id,
+    submissions,
+    submissionsLock,
+    hubContext,
+    gradingClient,
+    cancellationToken
+);
 
+    // Tra ket qua tao bai nop ban dau
     return Results.Created(
         $"/api/submissions/{submission.Id}",
         submission
     );
 });
 
-// Đăng ký SignalR Hub
+// ==========================================
+// 5. SIGNALR HUB
+// ==========================================
+
 app.MapHub<SubmissionHub>("/hubs/submissions");
-// GraphQL endpoint
+
+// ==========================================
+// 6. GRAPHQL API
+// ==========================================
+
 var graphqlExecutor = new SimpleGraphqlExecutor(
     assignments,
     submissions,
@@ -153,43 +207,186 @@ app.MapPost("/graphql", (GraphqlRequest request) =>
         ? Results.BadRequest(response)
         : Results.Ok(response);
 });
+
+// Khoi dong API
 app.Run();
 
 
-// Mô phỏng quá trình chấm bài
+// ==========================================
+// 7. GOI DICH VU CHAM BAI GRPC
+// ==========================================
+
+
 static async Task SimulateGradingAsync(
     Guid submissionId,
     List<SubmissionDto> submissions,
     object submissionsLock,
+    IHubContext<SubmissionHub> hubContext,
+    GradingService.GradingServiceClient gradingClient,
+    CancellationToken cancellationToken)
+{
+    try
+    {
+        // Cho 1 giay truoc khi bat dau cham
+        await Task.Delay(
+            TimeSpan.FromSeconds(1),
+            cancellationToken
+        );
+
+        // Cap nhat trang thai processing
+        await UpdateStatusAsync(
+            submissionId,
+            "processing",
+            submissions,
+            submissionsLock,
+            hubContext
+        );
+
+        // Lay thong tin bai nop
+        SubmissionDto? submission;
+
+        lock (submissionsLock)
+        {
+            submission = submissions.FirstOrDefault(
+                item => item.Id == submissionId
+            );
+        }
+
+        if (submission is null)
+        {
+            return;
+        }
+
+        // Tao yeu cau gRPC
+        var gradingRequest = new GradeSubmissionRequest
+        {
+            SubmissionId = submission.Id.ToString(),
+            AssignmentId = submission.AssignmentId,
+            StudentId = submission.StudentCode,
+            AnswerText = submission.RepositoryUrl
+        };
+
+        // Goi gRPC voi deadline 10 giay va CancellationToken
+        var gradingReply = await gradingClient.GradeSubmissionAsync(
+            gradingRequest,
+            deadline: DateTime.UtcNow.AddSeconds(10),
+            cancellationToken: cancellationToken
+        );
+
+        // Luu ket qua cham bai
+        await UpdateGradingResultAsync(
+            submissionId,
+            gradingReply,
+            submissions,
+            submissionsLock,
+            hubContext
+        );
+    }
+    catch (RpcException ex)
+    {
+        Console.WriteLine(
+            $"Loi gRPC: {ex.StatusCode} - {ex.Status.Detail}"
+        );
+
+        await UpdateStatusAsync(
+            submissionId,
+            "failed",
+            submissions,
+            submissionsLock,
+            hubContext
+        );
+    }
+    catch (OperationCanceledException ex)
+    {
+        Console.WriteLine(
+            $"Yeu cau cham bai bi huy: {ex.Message}"
+        );
+
+        await UpdateStatusAsync(
+            submissionId,
+            "failed",
+            submissions,
+            submissionsLock,
+            hubContext
+        );
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine(
+            $"Loi khi cham bai: {ex.Message}"
+        );
+
+        await UpdateStatusAsync(
+            submissionId,
+            "failed",
+            submissions,
+            submissionsLock,
+            hubContext
+        );
+    }
+}
+
+// ==========================================
+// 8. CAP NHAT KET QUA CHAM BAI
+// ==========================================
+
+static async Task UpdateGradingResultAsync(
+    Guid submissionId,
+    GradeSubmissionReply gradingReply,
+    List<SubmissionDto> submissions,
+    object submissionsLock,
     IHubContext<SubmissionHub> hubContext)
 {
-    // Chờ 1 giây
-    await Task.Delay(TimeSpan.FromSeconds(1));
+    SubmissionDto? updatedSubmission = null;
 
-    // Chuyển trạng thái sang processing
-    await UpdateStatusAsync(
-        submissionId,
-        "processing",
-        submissions,
-        submissionsLock,
-        hubContext
+    lock (submissionsLock)
+    {
+        var index = submissions.FindIndex(
+            item => item.Id == submissionId
+        );
+
+        if (index >= 0)
+        {
+            updatedSubmission = submissions[index] with
+            {
+                Status = "graded",
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Score = gradingReply.Score,
+                Feedback = gradingReply.Feedback,
+                Grader = gradingReply.Grader
+            };
+
+            submissions[index] = updatedSubmission;
+        }
+    }
+
+    if (updatedSubmission is null)
+    {
+        return;
+    }
+
+    // Tao thong bao trang thai
+    var message = new SubmissionStatusMessage(
+        updatedSubmission.Id,
+        updatedSubmission.Status,
+        updatedSubmission.UpdatedAt
     );
 
-    // Chờ 2 giây
-    await Task.Delay(TimeSpan.FromSeconds(2));
+    // Gui thong bao SignalR den dung nhom theo doi bai nop
+    await hubContext.Clients
+        .Group(SubmissionGroups.ForSubmission(submissionId))
+        .SendAsync("SubmissionStatusChanged", message);
 
-    // Chuyển trạng thái sang graded
-    await UpdateStatusAsync(
-        submissionId,
-        "graded",
-        submissions,
-        submissionsLock,
-        hubContext
+    Console.WriteLine(
+        $"Da cham bai {submissionId}: {gradingReply.Score} diem"
     );
 }
 
 
-// Cập nhật trạng thái và gửi thông báo SignalR
+// ==========================================
+// 9. CAP NHAT TRANG THAI VA GUI SIGNALR
+// ==========================================
+
 static async Task UpdateStatusAsync(
     Guid submissionId,
     string status,
@@ -202,7 +399,8 @@ static async Task UpdateStatusAsync(
     lock (submissionsLock)
     {
         var index = submissions.FindIndex(
-            item => item.Id == submissionId);
+            item => item.Id == submissionId
+        );
 
         if (index >= 0)
         {
@@ -227,14 +425,20 @@ static async Task UpdateStatusAsync(
         updatedSubmission.UpdatedAt
     );
 
-    // Chỉ gửi thông báo đến đúng nhóm đang theo dõi bài nộp
     await hubContext.Clients
         .Group(SubmissionGroups.ForSubmission(submissionId))
         .SendAsync("SubmissionStatusChanged", message);
+
+    Console.WriteLine(
+        $"Bai nop {submissionId} chuyen sang: {status}"
+    );
 }
 
 
-// SignalR Hub
+// ==========================================
+// 10. SIGNALR HUB
+// ==========================================
+
 sealed class SubmissionHub : Hub
 {
     public Task WatchSubmission(string submissionId)
@@ -247,7 +451,10 @@ sealed class SubmissionHub : Hub
 }
 
 
-// Quản lý nhóm theo mã bài nộp
+// ==========================================
+// 11. QUAN LY NHOM THEO DOI BAI NOP
+// ==========================================
+
 static class SubmissionGroups
 {
     public static string ForSubmission(Guid submissionId)
@@ -262,7 +469,10 @@ static class SubmissionGroups
 }
 
 
-// Các DTO
+// ==========================================
+// 12. CAC DTO
+// ==========================================
+
 record AssignmentDto(
     int Id,
     string Title,
@@ -283,7 +493,10 @@ record SubmissionDto(
     string RepositoryUrl,
     string Status,
     DateTimeOffset ReceivedAt,
-    DateTimeOffset UpdatedAt
+    DateTimeOffset UpdatedAt,
+    int? Score = null,
+    string? Feedback = null,
+    string? Grader = null
 );
 
 record SubmissionStatusMessage(

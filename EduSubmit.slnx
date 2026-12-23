@@ -3,6 +3,7 @@
     <Project Path="src/EduSubmit.Contracts/EduSubmit.Contracts.csproj" />
     <Project Path="src/Grading.GrpcService/Grading.GrpcService.csproj" />
     <Project Path="src/Grading.Worker/Grading.Worker.csproj" />
+    <Project Path="src/Notification.Api/Notification.Api.csproj" />
     <Project Path="src/Submission.Api/Submission.Api.csproj" />
     <Project Path="src/Submission.Client/Submission.Client.csproj" />
   </Folder>

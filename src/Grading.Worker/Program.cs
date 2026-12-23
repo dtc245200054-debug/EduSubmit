@@ -5,8 +5,6 @@ using EduSubmit.Contracts;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
-const string queueName = "edusubmit.grading.jobs";
-
 var hostName =
     Environment.GetEnvironmentVariable("RabbitMQ__HostName")
     ?? "localhost";
@@ -41,12 +39,20 @@ await using var connection =
 await using var channel =
     await connection.CreateChannelAsync();
 
+// Queue nhan cong viec cham bai.
 await channel.QueueDeclareAsync(
-    queue: queueName,
+    queue: MessagingNames.GradingQueue,
     durable: true,
     exclusive: false,
     autoDelete: false,
     arguments: null);
+
+// Khai bao Topic Exchange phat su kien.
+await channel.ExchangeDeclareAsync(
+    exchange: MessagingNames.SubmissionEventsExchange,
+    type: ExchangeType.Topic,
+    durable: true,
+    autoDelete: false);
 
 await channel.BasicQosAsync(
     prefetchSize: 0,
@@ -73,7 +79,7 @@ consumer.ReceivedAsync += async (_, eventArgs) =>
         Console.WriteLine($"Sinh vien: {job.StudentCode}");
         Console.WriteLine($"Bai tap: {job.AssignmentId}");
 
-        // Thong bao API chuyen trang thai sang processing.
+        // Chuyen trang thai sang processing.
         await SendResultAsync(
             httpClient,
             job.SubmissionId,
@@ -86,13 +92,13 @@ consumer.ReceivedAsync += async (_, eventArgs) =>
 
         await Task.Delay(TimeSpan.FromSeconds(3));
 
-        // Ket qua cham bai mo phong phuc vu bai thuc hanh.
+        // Ket qua cham bai mo phong.
         var score = 85;
         var feedback =
             "Da nhan duoc lien ket bai nop. Bai nop dat yeu cau co ban.";
         var grader = "EduSubmit RabbitMQ Worker";
 
-        // Gui ket qua ve Submission.Api.
+        // Cap nhat ket qua tai Submission.Api.
         await SendResultAsync(
             httpClient,
             job.SubmissionId,
@@ -104,16 +110,33 @@ consumer.ReceivedAsync += async (_, eventArgs) =>
         Console.WriteLine(
             $"Da cham xong bai {job.SubmissionId}: {score} diem.");
 
-        // Xac nhan da xu ly thanh cong thong diep.
+        // Tao su kien bai nop da duoc cham xong.
+        var gradedEvent = new SubmissionGradedEvent
+        {
+            SubmissionId = job.SubmissionId,
+            AssignmentId = job.AssignmentId,
+            StudentCode = job.StudentCode,
+            Score = score,
+            Status = "graded",
+            GradedAt = DateTimeOffset.UtcNow
+        };
+
+        // Phat su kien len Topic Exchange.
+        await PublishGradedEventAsync(channel, gradedEvent);
+
+        Console.WriteLine(
+            $"Da phat event SubmissionGraded: {job.SubmissionId}");
+
+        // Chi ACK sau khi da cap nhat API va phat event.
         await channel.BasicAckAsync(
             eventArgs.DeliveryTag,
             multiple: false);
     }
     catch (Exception ex)
     {
-        Console.WriteLine($"Loi xu ly bai nop: {ex.Message}");
+        Console.WriteLine(
+            $"Loi xu ly bai nop: {ex.Message}");
 
-        // Dua thong diep tro lai hang doi neu xu ly that bai.
         await channel.BasicNackAsync(
             eventArgs.DeliveryTag,
             multiple: false,
@@ -122,16 +145,22 @@ consumer.ReceivedAsync += async (_, eventArgs) =>
 };
 
 await channel.BasicConsumeAsync(
-    queue: queueName,
+    queue: MessagingNames.GradingQueue,
     autoAck: false,
     consumer: consumer);
 
 Console.WriteLine();
-Console.WriteLine($"Worker dang lang nghe queue: {queueName}");
+Console.WriteLine(
+    $"Worker dang lang nghe queue: {MessagingNames.GradingQueue}");
+
+Console.WriteLine(
+    $"Worker phat event vao exchange: {MessagingNames.SubmissionEventsExchange}");
+
 Console.WriteLine("Nhan Ctrl+C de dung Worker.");
 
 await Task.Delay(Timeout.Infinite);
 
+// Ham gui ket qua ve Submission.Api.
 static async Task SendResultAsync(
     HttpClient httpClient,
     Guid submissionId,
@@ -154,4 +183,27 @@ static async Task SendResultAsync(
         result);
 
     response.EnsureSuccessStatusCode();
+}
+
+// Ham phat su kien len Topic Exchange.
+static async Task PublishGradedEventAsync(
+    IChannel channel,
+    SubmissionGradedEvent gradedEvent)
+{
+    var body = JsonSerializer.SerializeToUtf8Bytes(gradedEvent);
+
+    var properties = new BasicProperties
+    {
+        ContentType = "application/json",
+        MessageId = gradedEvent.SubmissionId.ToString(),
+        Type = nameof(SubmissionGradedEvent),
+        DeliveryMode = DeliveryModes.Persistent
+    };
+
+    await channel.BasicPublishAsync(
+        exchange: MessagingNames.SubmissionEventsExchange,
+        routingKey: MessagingNames.SubmissionGradedRoutingKey,
+        mandatory: false,
+        basicProperties: properties,
+        body: body);
 }

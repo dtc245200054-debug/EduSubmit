@@ -1,0 +1,102 @@
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: edusubmit-week8-rabbitmq
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: edusubmit
+      RABBITMQ_DEFAULT_PASS: EduSubmit@2026
+    ports:
+      - "5673:5672"
+      - "15673:15672"
+    volumes:
+      - edusubmit_week8_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - edusubmit-network
+    restart: unless-stopped
+
+  submission-api:
+    build:
+      context: .
+      dockerfile: docker/Submission.Api.Dockerfile
+    container_name: edusubmit-week8-submission-api
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      RabbitMQ__HostName: rabbitmq
+      RabbitMQ__UserName: edusubmit
+      RabbitMQ__Password: EduSubmit@2026
+    ports:
+      - "5200:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - edusubmit-network
+    restart: unless-stopped
+
+  notification-api:
+    build:
+      context: .
+      dockerfile: docker/Notification.Api.Dockerfile
+    container_name: edusubmit-week8-notification-api
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      RabbitMQ__HostName: rabbitmq
+      RabbitMQ__UserName: edusubmit
+      RabbitMQ__Password: EduSubmit@2026
+    ports:
+      - "5300:8080"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - edusubmit-network
+    restart: unless-stopped
+
+  grading-worker:
+    build:
+      context: .
+      dockerfile: docker/Grading.Worker.Dockerfile
+    container_name: edusubmit-week8-grading-worker
+    environment:
+      RabbitMQ__HostName: rabbitmq
+      RabbitMQ__UserName: edusubmit
+      RabbitMQ__Password: EduSubmit@2026
+      SubmissionApi__BaseUrl: http://submission-api:8080
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      submission-api:
+        condition: service_started
+    networks:
+      - edusubmit-network
+    restart: unless-stopped
+
+  submission-client:
+    build:
+      context: .
+      dockerfile: docker/Submission.Client.Dockerfile
+    container_name: edusubmit-week8-submission-client
+    command:
+      - "http://submission-api:8080"
+      - "http://notification-api:8080"
+    depends_on:
+      - submission-api
+      - notification-api
+    profiles:
+      - client
+    networks:
+      - edusubmit-network
+
+volumes:
+  edusubmit_week8_rabbitmq_data:
+
+networks:
+  edusubmit-network:
+    driver: bridge
